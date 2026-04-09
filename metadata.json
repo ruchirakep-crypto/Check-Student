@@ -1,0 +1,5 @@
+{
+  "name": "GreenCheck",
+  "description": "A clean and modern attendance checking system for students.",
+  "requestFramePermissions": ["camera", "geolocation"]
+}

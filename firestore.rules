@@ -1,0 +1,127 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Collection: users
+    // Document ID: {userId} (Auth UID)
+    // Fields:
+    //   - uid: string (required)
+    //   - name: string (required)
+    //   - email: string (required)
+    //   - role: string (required, 'student' or 'teacher')
+    //   - studentId: string (optional)
+    //
+    // Collection: courses
+    // Document ID: {courseId}
+    // Fields:
+    //   - id: string
+    //   - name: string (required)
+    //   - section: string (required)
+    //   - teacherUid: string (required)
+    //   - schedule: string
+    //   - room: string
+    //   - studentsCount: number
+    //
+    // Collection: courses/{courseId}/attendance
+    // Document ID: {attendanceId}
+    // Fields:
+    //   - courseId: string (required)
+    //   - studentUid: string (required)
+    //   - studentName: string
+    //   - studentId: string
+    //   - timestamp: timestamp (required)
+    //   - status: string (required, 'present', 'late', 'absent')
+    //   - location: map
+    //   - photoUrl: string
+    //
+    // ===============================================================
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function getUserData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isTeacher() {
+      return isAuthenticated() && getUserData().role == 'teacher';
+    }
+
+    function isAdmin() {
+      return isAuthenticated() && 
+        (getUserData().role == 'admin' || 
+         (request.auth.token.email == "ruchirake.p@rbru.ac.th" && request.auth.token.email_verified == true));
+    }
+
+    function isValidUser(data) {
+      return data.keys().hasAll(['uid', 'name', 'email', 'role']) &&
+             data.uid is string && data.uid == request.auth.uid &&
+             data.name is string && data.name.size() > 0 && data.name.size() < 100 &&
+             data.email is string && data.email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$") &&
+             data.role in ['student', 'teacher'];
+    }
+
+    function isValidCourse(data) {
+      return data.keys().hasAll(['name', 'section', 'teacherUid']) &&
+             data.name is string && data.name.size() > 0 && data.name.size() < 200 &&
+             data.section is string && data.section.size() > 0 && data.section.size() < 50 &&
+             data.teacherUid is string && data.teacherUid == request.auth.uid;
+    }
+
+    function isValidAttendance(data) {
+      return data.keys().hasAll(['courseId', 'studentUid', 'status', 'timestamp']) &&
+             data.courseId is string &&
+             data.studentUid is string && data.studentUid == request.auth.uid &&
+             data.status in ['present', 'late', 'absent'] &&
+             data.timestamp is timestamp;
+    }
+
+    // ===============================================================
+    // Rules
+    // ===============================================================
+
+    match /users/{userId} {
+      allow read: if isOwner(userId) || isTeacher() || isAdmin();
+      allow create: if isOwner(userId) && isValidUser(request.resource.data);
+      allow update: if isOwner(userId) && isValidUser(request.resource.data) && request.resource.data.role == resource.data.role;
+    }
+
+    match /courses/{courseId} {
+      allow read: if isAuthenticated();
+      allow create: if isTeacher() && isValidCourse(request.resource.data);
+      allow update: if isTeacher() && resource.data.teacherUid == request.auth.uid && isValidCourse(request.resource.data);
+      allow delete: if isTeacher() && resource.data.teacherUid == request.auth.uid;
+
+      match /attendance/{attendanceId} {
+        allow read: if isAuthenticated() && (request.auth.uid == resource.data.studentUid || get(/databases/$(database)/documents/courses/$(courseId)).data.teacherUid == request.auth.uid);
+        allow create: if isAuthenticated() && isValidAttendance(request.resource.data);
+        allow update: if false; // Attendance records are immutable for students
+        allow delete: if isTeacher() && get(/databases/$(database)/documents/courses/$(courseId)).data.teacherUid == request.auth.uid;
+      }
+    }
+
+    match /attendance/{attendanceId} {
+      allow read: if isAuthenticated() && (request.auth.uid == resource.data.studentUid || isTeacher() || isAdmin());
+      allow create: if isAuthenticated() && isValidAttendance(request.resource.data);
+      allow update: if false;
+      allow delete: if isTeacher() || isAdmin();
+    }
+
+    match /{path=**} {
+      allow read, write: if false;
+    }
+  }
+}
